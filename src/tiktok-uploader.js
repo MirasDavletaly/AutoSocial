@@ -12,11 +12,11 @@ const {
 let loginSessionContext = null;
 let loginSessionAccountId = null;
 
-async function openPersistentContext(accountId) {
+async function openPersistentContext(accountId, { headless = config.headless } = {}) {
   const profileDir = await getPlatformProfileDir("tiktok", accountId);
   await fs.mkdir(profileDir, { recursive: true });
   return chromium.launchPersistentContext(profileDir, {
-    headless: config.headless,
+    headless,
     viewport: { width: 1400, height: 1000 },
     locale: config.browserLocale,
     timezoneId: config.timezone,
@@ -1120,6 +1120,36 @@ async function waitForPublishConfirmation(page, responseTracker) {
 
 async function waitForUploadReady(page) {
   await page.waitForTimeout(Math.max(config.postDelayMs, 5000));
+
+  // The Post button stays disabled until the file has finished uploading.
+  // Exact match so the "Posts" sidebar entry is not mistaken for it.
+  const publishName = new RegExp(
+    `^(${uiLabels.terms("tiktokPublish").map(escapeRegExp).join("|")})$`,
+    "i"
+  );
+  const postButton = page.getByRole("button", { name: publishName }).first();
+  const deadline = Date.now() + 10 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const enabled =
+      (await postButton.count()) > 0 &&
+      (await postButton.isEnabled({ timeout: 1000 }).catch(() => false));
+    if (enabled) return;
+    await page.waitForTimeout(2000);
+  }
+}
+
+// Onboarding tooltips ("Got it") and prompts such as "Turn on automatic content checks?"
+// cover the caption field. Only buttons inside dialogs are clicked, so the upload's own
+// Cancel button on the page is never hit.
+async function dismissUploadDialogs(page) {
+  const dialogs = page.locator('[role="dialog"], [role="alertdialog"], [aria-modal="true"]');
+  const actions = uiLabels.pattern("tiktokContinue", "tiktokLater", "tiktokClose");
+  for (let pass = 0; pass < 5; pass += 1) {
+    const button = dialogs.getByRole("button", { name: actions }).filter({ visible: true }).first();
+    if ((await button.count()) === 0) return;
+    await button.click({ timeout: 2000 }).catch(() => { });
+    await page.waitForTimeout(700);
+  }
 }
 
 async function holdBrowserBeforeClose(page, holdMs, reason) {
@@ -1144,7 +1174,8 @@ async function startLoginSession() {
     return { ok: true, alreadyOpen: true };
   }
 
-  const context = await openPersistentContext(activeAccount.id);
+  // Login always needs a visible window, even when uploads run headless.
+  const context = await openPersistentContext(activeAccount.id, { headless: false });
   const page = context.pages()[0] || (await context.newPage());
   loginSessionContext = context;
   loginSessionAccountId = activeAccount.id;
@@ -1208,6 +1239,7 @@ async function uploadVideo({ videoPath, caption, source, accountId }) {
     await gotoUploadPage(page);
     await setVideoFile(page, absoluteVideoPath);
     await waitForUploadReady(page);
+    await dismissUploadDialogs(page);
     await setCaption(page, caption || config.defaultCaption);
     await addDefaultSound(page, source).catch((error) => {
       console.log(`Sound step failed softly: ${error.message}`);

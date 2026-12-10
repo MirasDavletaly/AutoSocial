@@ -12,20 +12,46 @@ const {
 let loginSessionContext = null;
 let loginSessionAccountId = null;
 
-async function openPersistentContext(accountId) {
+let headlessUserAgent = null;
+
+async function openPersistentContext(accountId, { headless = config.headless } = {}) {
   const profileDir = await getPlatformProfileDir("youtube", accountId);
   await fs.mkdir(profileDir, { recursive: true });
-  return chromium.launchPersistentContext(profileDir, {
-    headless: config.headless,
+  const options = {
+    headless,
     viewport: { width: 1400, height: 1000 },
     locale: config.browserLocale,
     timezoneId: config.timezone,
     args: ["--disable-blink-features=AutomationControlled"],
-  });
+  };
+  if (!headless) {
+    return chromium.launchPersistentContext(profileDir, options);
+  }
+
+  // YouTube Studio shows "unsupported browser" for the headless shell and for the
+  // "HeadlessChrome" user agent, so run full Chromium headless with the regular UA.
+  options.channel = "chromium";
+  if (!headlessUserAgent) {
+    const probe = await chromium.launchPersistentContext(profileDir, options);
+    const probePage = probe.pages()[0] || (await probe.newPage());
+    const ua = await probePage.evaluate(() => navigator.userAgent);
+    await probe.close();
+    headlessUserAgent = ua.replace("HeadlessChrome", "Chrome");
+  }
+  return chromium.launchPersistentContext(profileDir, { ...options, userAgent: headlessUserAgent });
 }
 
 async function gotoUploadPage(page) {
-  await page.goto(config.youtubeUploadPageUrl, { waitUntil: "domcontentloaded" });
+  // Retry transient network errors (e.g. net::ERR_CONNECTION_CLOSED) instead of failing the post.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await page.goto(config.youtubeUploadPageUrl, { waitUntil: "domcontentloaded" });
+      return;
+    } catch (error) {
+      if (attempt >= 3 || !/net::ERR_/.test(error.message)) throw error;
+      await page.waitForTimeout(5000);
+    }
+  }
 }
 
 async function clickFirstVisibleEnabledLocator(page, locator) {
@@ -65,6 +91,14 @@ async function openUploadDialog(page) {
   }
 
   await recoverFromInvalidUploadPage();
+
+  // Studio renders its header after domcontentloaded; without this wait the Create
+  // button is not there yet and the dialog never opens on a slow load.
+  await page
+    .locator("ytcp-button.ytcpAppHeaderCreateIcon button")
+    .first()
+    .waitFor({ state: "visible", timeout: 30000 })
+    .catch(() => { });
 
   const hasFileInput = async () => (await page.locator('input[type="file"]').count()) > 0;
   if (await hasFileInput()) return true;
@@ -370,7 +404,8 @@ async function startLoginSession() {
   if (loginSessionContext) {
     return { ok: true, alreadyOpen: true };
   }
-  const context = await openPersistentContext(activeAccount.id);
+  // Login always needs a visible window, even when uploads run headless.
+  const context = await openPersistentContext(activeAccount.id, { headless: false });
   const page = context.pages()[0] || (await context.newPage());
   loginSessionContext = context;
   loginSessionAccountId = activeAccount.id;

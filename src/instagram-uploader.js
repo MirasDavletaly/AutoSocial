@@ -15,11 +15,11 @@ const REALISTIC_USER_AGENT =
 let loginSessionContext = null;
 let loginSessionAccountId = null;
 
-async function openPersistentContext(accountId) {
+async function openPersistentContext(accountId, { headless = config.headless } = {}) {
   const profileDir = await getPlatformProfileDir("instagram", accountId);
   await fs.mkdir(profileDir, { recursive: true });
   return chromium.launchPersistentContext(profileDir, {
-    headless: config.headless,
+    headless,
     viewport: { width: 1400, height: 1000 },
     userAgent: REALISTIC_USER_AGENT,
     locale: config.browserLocale,
@@ -80,7 +80,8 @@ async function startLoginSession() {
     return { ok: true, alreadyOpen: true };
   }
 
-  const context = await openPersistentContext(activeAccount.id);
+  // Login always needs a visible window, even when uploads run headless.
+  const context = await openPersistentContext(activeAccount.id, { headless: false });
   const page = context.pages()[0] || (await context.newPage());
   loginSessionContext = context;
   loginSessionAccountId = activeAccount.id;
