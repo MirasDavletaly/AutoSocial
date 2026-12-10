@@ -38,6 +38,18 @@ test("dashboard request guard blocks cross-origin mutations", () => {
   );
 });
 
+test("dashboard request guard blocks DNS-rebinding hosts unless remote access is allowed", () => {
+  const rebound = { host: "evil.example:3000", origin: "http://evil.example:3000" };
+  assert.equal(isAllowedDashboardRequest({ method: "GET", headers: rebound }), false);
+  assert.equal(isAllowedDashboardRequest({ method: "POST", headers: rebound }), false);
+  assert.equal(isAllowedDashboardRequest({ method: "POST", headers: rebound, allowRemote: true }), true);
+  assert.equal(
+    isAllowedDashboardRequest({ method: "POST", headers: { host: "[::1]:3000", origin: "http://[::1]:3000" } }),
+    true
+  );
+  assert.equal(isAllowedDashboardRequest({ method: "GET", headers: { host: "localhost:3000" } }), true);
+});
+
 test("dashboard request guard blocks cross-site fetch metadata without origin", () => {
   assert.equal(
     isAllowedDashboardRequest({

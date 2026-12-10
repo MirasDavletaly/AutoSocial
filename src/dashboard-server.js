@@ -10,7 +10,7 @@ const { AutoDownloadController } = require("./autodownload-controller");
 const { ProfileDownloadController } = require("./profile-download-controller");
 const { getDaemons, getAllStatus } = require("./daemon-registry");
 const { migrateQueueIfNeeded } = require("./migrate-queue");
-const { createDashboardRequestGuard } = require("./request-guard");
+const { createDashboardRequestGuard, isLoopbackHost } = require("./request-guard");
 const { buildSetupHealth, getAllowedSetupFolderPath } = require("./setup-health");
 const {
   startDashboardLoginSession: startTikTokLoginSession,
@@ -95,11 +95,6 @@ function applyRuntimeSetting(envKey, value) {
   }
 }
 
-function isLoopbackHost(host) {
-  const normalized = String(host || "").trim().toLowerCase();
-  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1";
-}
-
 function ensureDashboardBindAllowed() {
   if (config.dashboardAllowRemote || isLoopbackHost(config.dashboardHost)) {
     return;
@@ -138,7 +133,7 @@ async function createServer() {
   const profileDownloader = new ProfileDownloadController();
 
   app.use(express.json());
-  app.use(createDashboardRequestGuard());
+  app.use(createDashboardRequestGuard({ allowRemote: config.dashboardAllowRemote }));
   app.use(express.static(path.join(__dirname, "..", "web")));
 
   // TikTok endpoints (profile-aware)
